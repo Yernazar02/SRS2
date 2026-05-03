@@ -1,0 +1,327 @@
+-- 1. Бастапқы (нормализацияға дейінгі) кесте
+
+DROP TABLE IF EXISTS Booking_UNF;
+
+CREATE TABLE Booking_UNF (
+    id SERIAL PRIMARY KEY,
+    user_name VARCHAR(100),
+    from_city VARCHAR(100),
+    to_city VARCHAR(100),
+    travel_date DATE,
+    transport_type VARCHAR(20),
+    price INT
+);
+
+-- Тест деректер
+INSERT INTO Booking_UNF(user_name, from_city, to_city, travel_date, transport_type, price)
+VALUES
+('Aidar', 'Almaty', 'Astana', '2026-05-01', 'bus', 10000),
+('Aidar', 'Almaty', 'Astana', '2026-05-02', 'flight', 30000),
+('Dana', 'Shymkent', 'Almaty', '2026-05-03', 'bus', 8000);
+
+-- 2. Нормализациядан кейінгі кестелер (1NF, 2NF, 3NF)
+
+
+DROP TABLE IF EXISTS Booking CASCADE;
+DROP TABLE IF EXISTS Transport CASCADE;
+DROP TABLE IF EXISTS Users CASCADE;
+DROP TABLE IF EXISTS Cities CASCADE;
+
+-- Users кестесі
+CREATE TABLE Users (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100)
+);
+
+-- Cities кестесі
+CREATE TABLE Cities (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100)
+);
+
+-- Transport кестесі
+CREATE TABLE Transport (
+    id SERIAL PRIMARY KEY,
+    from_city_id INT REFERENCES Cities(id),
+    to_city_id INT REFERENCES Cities(id),
+    travel_date DATE,
+    price INT
+);
+
+-- Booking кестесі
+CREATE TABLE Booking (
+    id SERIAL PRIMARY KEY,
+    user_id INT REFERENCES Users(id),
+    transport_id INT REFERENCES Transport(id)
+);
+
+-- 3. Деректер енгізу
+
+
+INSERT INTO Users(name) VALUES ('Aidar'), ('Dana');
+
+INSERT INTO Cities(name) VALUES ('Almaty'), ('Astana'), ('Shymkent');
+
+INSERT INTO Transport(from_city_id, to_city_id, travel_date, price)
+VALUES
+(1,2,'2026-05-01',10000),
+(1,2,'2026-05-02',30000),
+(3,1,'2026-05-03',8000);
+
+INSERT INTO Booking(user_id, transport_id)
+VALUES (1,1), (1,2), (2,3);
+
+
+-- 4. BCNF (UNIQUE constraint)
+
+
+-- Дубликаттарды жою
+DELETE FROM Cities
+WHERE id NOT IN (
+    SELECT MIN(id)
+    FROM Cities
+    GROUP BY name
+);
+
+-- UNIQUE қосу
+ALTER TABLE Cities
+ADD CONSTRAINT unique_city UNIQUE(name);
+
+-- 5. ПРОЦЕДУРАЛАР
+
+-- Қолданушы қосу
+CREATE OR REPLACE PROCEDURE add_user(p_name VARCHAR)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Users(name) VALUES (p_name);
+END;
+$$;
+
+-- Қала қосу
+CREATE OR REPLACE PROCEDURE add_city(p_name VARCHAR)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Cities(name) VALUES (p_name);
+END;
+$$;
+
+-- Рейс қосу
+CREATE OR REPLACE PROCEDURE add_transport(
+    p_from INT,
+    p_to INT,
+    p_date DATE,
+    p_price INT
+)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Transport(from_city_id, to_city_id, travel_date, price)
+    VALUES (p_from, p_to, p_date, p_price);
+END;
+$$;
+
+-- Бронь жасау
+CREATE OR REPLACE PROCEDURE make_booking(
+    p_user INT,
+    p_transport INT
+)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Booking(user_id, transport_id)
+    VALUES (p_user, p_transport);
+END;
+$$;
+
+-- 6. ФУНКЦИЯЛАР
+
+-- Орташа баға
+CREATE OR REPLACE FUNCTION avg_price()
+RETURNS NUMERIC
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RETURN (SELECT AVG(price) FROM Transport);
+END;
+$$;
+
+-- Минималды баға
+CREATE OR REPLACE FUNCTION min_price()
+RETURNS INT
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RETURN (SELECT MIN(price) FROM Transport);
+END;
+$$;
+
+-- Бронь саны
+CREATE OR REPLACE FUNCTION booking_count(p_user INT)
+RETURNS INT
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RETURN (SELECT COUNT(*) FROM Booking WHERE user_id = p_user);
+END;
+$$;
+
+-- Қала атауын алу
+CREATE OR REPLACE FUNCTION get_city_name(p_id INT)
+RETURNS VARCHAR
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RETURN (SELECT name FROM Cities WHERE id = p_id);
+END;
+$$;
+
+
+-- 7. TRIGGER үшін Logs кестесі
+
+CREATE TABLE IF NOT EXISTS Logs (
+    id SERIAL PRIMARY KEY,
+    action TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+--------------------------------------------------
+-- 8. TRIGGERЛЕР
+--------------------------------------------------
+
+-- Лог триггер (Booking)
+CREATE OR REPLACE FUNCTION log_booking_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Logs(action)
+    VALUES ('Booking кестесіне жаңа жазба қосылды');
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_log_booking
+AFTER INSERT ON Booking
+FOR EACH ROW
+EXECUTE FUNCTION log_booking_insert();
+
+
+
+-- Statement триггер (Users)
+CREATE OR REPLACE FUNCTION log_users_statement()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Logs(action)
+    VALUES ('Users кестесіне INSERT орындалды');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trg_users_stmt
+AFTER INSERT ON Users
+FOR EACH STATEMENT
+EXECUTE FUNCTION log_users_statement();
+
+
+
+-- Баға тексеру триггері
+CREATE OR REPLACE FUNCTION check_transport_price()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.price <= 0 THEN
+        RAISE EXCEPTION 'Баға 0-ден үлкен болуы тиіс';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_check_price
+BEFORE INSERT OR UPDATE ON Transport
+FOR EACH ROW
+EXECUTE FUNCTION check_transport_price();
+
+
+
+-- INSTEAD OF trigger (VIEW)
+CREATE OR REPLACE VIEW booking_view AS
+SELECT id, user_id, transport_id FROM Booking;
+
+CREATE OR REPLACE FUNCTION insert_booking_via_view()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Booking(user_id, transport_id)
+    VALUES (NEW.user_id, NEW.transport_id);
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_instead_booking
+INSTEAD OF INSERT ON booking_view
+FOR EACH ROW
+EXECUTE FUNCTION insert_booking_via_view();
+
+
+
+-- DDL trigger
+CREATE OR REPLACE FUNCTION ddl_logger()
+RETURNS event_trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO Logs(action)
+    VALUES ('DDL өзгеріс орындалды');
+END;
+$$;
+
+CREATE EVENT TRIGGER trg_ddl
+ON ddl_command_end
+EXECUTE FUNCTION ddl_logger();
+
+-- 9. ТРАНЗАКЦИЯЛАР
+
+-- Қарапайым транзакция
+BEGIN;
+INSERT INTO Users(name) VALUES ('Aiman');
+COMMIT;
+
+-- SAVEPOINT
+BEGIN;
+INSERT INTO Users(name) VALUES ('SaveUser');
+SAVEPOINT sp1;
+INSERT INTO Cities(name) VALUES ('Semey');
+COMMIT;
+
+-- ROLLBACK мысалы
+BEGIN;
+INSERT INTO Users(name) VALUES ('RollbackUser');
+SAVEPOINT sp1;
+
+-- Қате (баға теріс)
+INSERT INTO Transport(from_city_id, to_city_id, travel_date, price)
+VALUES (1,2,'2026-10-01',-500);
+
+ROLLBACK TO sp1;
+COMMIT;
+
+-- Толық ROLLBACK
+BEGIN;
+INSERT INTO Users(name) VALUES ('TempUser');
+ROLLBACK;
+
+
+-- 10. ТЕКСЕРУ
+
+
+SELECT * FROM Users;
+SELECT * FROM Cities;
+SELECT * FROM Transport;
+SELECT * FROM Booking;
+SELECT * FROM Logs;
